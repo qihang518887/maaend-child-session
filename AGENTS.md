@@ -1,0 +1,29 @@
+# MaaEnd 桌面分身：仓库维护指南
+
+## 从哪里改
+
+这是 Windows 桌面宿主，不是 MaaEnd 本体。`ChildSessionHost.cs` 实现 .NET Framework 4.8 WinForms 宿主，`MaaEndDiscovery.cs` 实现只读应用发现，二者编译进同一个 EXE；仓库没有 `.csproj`、解决方案或自动化测试项目。
+
+- 命令行、提权、单实例分发和环境检测从 `Program.Main` 看起。根目录 BAT 是用户入口，改参数或退出码前同时检查对应 BAT 和 `README.md`。`app.manifest` 使用 `asInvoker`；不要仅为 GUI 启动方便而让只读检测也必须提权。
+- 连接与事件看 `RdpActiveXControl`；窗口、托盘及连接状态看 `MainForm`。`Connected` 只表示通道接通，不代表已有可启动程序的子会话。
+- WTS 会话查询在 `NativeMethods`，定向启动在 `ChildLauncher`。改启动或注销时核对目标是当前有效的子会话，不是宿主会话。启动路径还有拖放、CLI 和第二次运行宿主三个入口，不能只查按钮。
+- 密码由 `CredentialStore` 用当前用户的 DPAPI 处理。不要读取、打印、提交或打包工作目录中的 `session_cred.dat`。EXE 和 ZIP 仅作为 GitHub Release 附件，不纳入 Git。打包使用明确的文件清单，不要打包整个工作目录。
+
+## 怎样验证
+
+在仓库根目录用 PowerShell 和已安装的 Windows Framework 编译器做编译检查（不启动宿主）：
+
+```powershell
+$out = Join-Path $env:TEMP ("MaaEnd-check-{0}.exe" -f [guid]::NewGuid())
+& "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /codepage:65001 /win32manifest:app.manifest /win32icon:MaaEndHost.ico /reference:System.Security.dll /reference:System.ServiceProcess.dll /reference:Microsoft.CSharp.dll "/out:$out" ChildSessionHost.cs MaaEndDiscovery.cs
+```
+
+检查 `$LASTEXITCODE`，结束后只清理本次生成的临时 EXE。没有编译器先说明缺什么，不自行安装。编译通过不等于验证了 RDP ActiveX、托盘恢复或子会话定向启动。
+
+`--check` 是只读环境检测；不要把无参数运行当成冒烟测试，它会尝试启用并连接 Child Session。涉及真实登录、启动游戏、注销、写凭据、修复 RDP 或更改 Windows 版本与激活的验证，须先获用户同意，在指定 Windows 环境中进行。
+
+# Ponytail, lazy senior dev mode
+
+- 先读实际调用路径，比较常规方案和 Windows / .NET 已有机制；涉及平台能力时查官方文档，区分已确认语义和待实机验证的兼容性。
+- 做最小完整改动，优先使用已有实现或原生 API，不为拆文件或减少几行重复而新增框架、依赖或抽象层。
+- 修复前查全调用方，在共享根因处改一次；验证用户可见行为和退出状态。内部输入默认合法，失败应在能采取行动的边界明确报告，不用静默兜底伪装成功。
