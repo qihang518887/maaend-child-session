@@ -53,8 +53,6 @@ namespace MaaChildHost
         void set_Property(
             [In, MarshalAs(UnmanagedType.BStr)] string propertyName,
             [In, MarshalAs(UnmanagedType.Struct)] ref object value);
-        [return: MarshalAs(UnmanagedType.Struct)]
-        object get_Property([In, MarshalAs(UnmanagedType.BStr)] string propertyName);
     }
     [ComImport]
     [Guid("2F079C4C-87B2-4AFD-97AB-20CDB43038AE")]
@@ -62,54 +60,20 @@ namespace MaaChildHost
     internal interface IMsRdpClientNonScriptable
     {
         void put_ClearTextPassword([In, MarshalAs(UnmanagedType.BStr)] string value);
-        void put_PortablePassword([In, MarshalAs(UnmanagedType.BStr)] string value);
-        [return: MarshalAs(UnmanagedType.BStr)] string get_PortablePassword();
-        void put_PortableSalt([In, MarshalAs(UnmanagedType.BStr)] string value);
-        [return: MarshalAs(UnmanagedType.BStr)] string get_PortableSalt();
-        void put_BinaryPassword([In, MarshalAs(UnmanagedType.BStr)] string value);
-        [return: MarshalAs(UnmanagedType.BStr)] string get_BinaryPassword();
-        void put_BinarySalt([In, MarshalAs(UnmanagedType.BStr)] string value);
-        [return: MarshalAs(UnmanagedType.BStr)] string get_BinarySalt();
-        void ResetPassword();
     }
+    // 只声明实际消费的事件（DispId 派发，未声明的事件由控件忽略），避免手工维护整份 IDL。
     [ComImport]
     [Guid("336D5562-EFA8-482E-8CB3-C5C0FC7A7DB6")]
     [InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
     [TypeLibType(TypeLibTypeFlags.FDispatchable)]
     internal interface IMsTscAxEvents
     {
-        [DispId(1)] void OnConnecting();
         [DispId(2)] void OnConnected();
         [DispId(3)] void OnLoginComplete();
         [DispId(4)] void OnDisconnected([In] int disconnectReason);
-        [DispId(5)] void OnEnterFullScreenMode();
-        [DispId(6)] void OnLeaveFullScreenMode();
-        [DispId(7)] void OnChannelReceivedData([In, MarshalAs(UnmanagedType.BStr)] string channelName, [In, MarshalAs(UnmanagedType.BStr)] string data);
-        [DispId(8)] void OnRequestGoFullScreen();
-        [DispId(9)] void OnRequestLeaveFullScreen();
         [DispId(10)] void OnFatalError([In] int errorCode);
-        [DispId(11)] void OnWarning([In] int warningCode);
-        [DispId(12)] void OnRemoteDesktopSizeChange([In] int width, [In] int height);
-        [DispId(13)] void OnIdleTimeoutNotification();
-        [DispId(14)] void OnRequestContainerMinimize();
-        [DispId(15)] void OnConfirmClose([Out, MarshalAs(UnmanagedType.VariantBool)] out bool allowClose);
-        [DispId(16)] void OnReceivedTSPublicKey([In, MarshalAs(UnmanagedType.BStr)] string publicKey, [Out, MarshalAs(UnmanagedType.VariantBool)] out bool continueLogon);
-        [DispId(17)] void OnAutoReconnecting([In] int disconnectReason, [In] int attemptCount, [Out] out int continueStatus);
-        [DispId(18)] void OnAuthenticationWarningDisplayed();
-        [DispId(19)] void OnAuthenticationWarningDismissed();
-        [DispId(20)] void OnRemoteProgramResult([In, MarshalAs(UnmanagedType.BStr)] string remoteProgram, [In] int error, [In, MarshalAs(UnmanagedType.VariantBool)] bool isExecutable);
-        [DispId(21)] void OnRemoteProgramDisplayed([In, MarshalAs(UnmanagedType.VariantBool)] bool displayed, [In] uint displayInformation);
-        [DispId(29)] void OnRemoteWindowDisplayed([In, MarshalAs(UnmanagedType.VariantBool)] bool displayed, [In] IntPtr windowHandle, [In] int windowAttribute);
         [DispId(22)] void OnLogonError([In] int errorCode);
-        [DispId(23)] void OnFocusReleased([In] int direction);
-        [DispId(24)] void OnUserNameAcquired([In, MarshalAs(UnmanagedType.BStr)] string userName);
-        [DispId(26)] void OnMouseInputModeChanged([In, MarshalAs(UnmanagedType.VariantBool)] bool isRelativeMouseMode);
-        [DispId(28)] void OnServiceMessageReceived([In, MarshalAs(UnmanagedType.BStr)] string serviceMessage);
-        [DispId(30)] void OnConnectionBarPullDown();
-        [DispId(32)] void OnNetworkStatusChanged([In] uint qualityLevel, [In] int bandwidth, [In] int roundTripTime);
-        [DispId(35)] void OnDevicesButtonPressed();
         [DispId(33)] void OnAutoReconnected();
-        [DispId(34)] void OnAutoReconnecting2([In] int disconnectReason, [In, MarshalAs(UnmanagedType.VariantBool)] bool networkAvailable, [In] int attemptCount, [In] int maxAttemptCount);
     }
     internal sealed class RdpActiveXControl : AxHost
     {
@@ -149,12 +113,9 @@ namespace MaaChildHost
         }
         public void ConnectChild(int width, int height, string password)
         {
-            if (!IsHandleCreated) CreateControl();
             object ocx = GetOcx();
             if (ocx == null) throw new InvalidOperationException("RDP OCX not ready");
             SetComProp(ocx, "Server", "127.0.0.2");
-            SetComProp(ocx, "UserName", Environment.UserName);
-            SetComProp(ocx, "Domain", ".");
             SetComProp(ocx, "DesktopWidth", width);
             SetComProp(ocx, "DesktopHeight", height);
             SetComProp(ocx, "ColorDepth", 32);
@@ -174,14 +135,13 @@ namespace MaaChildHost
                 SetComProp(secured, "KeyboardHookMode", 1);
                 SetComProp(secured, "AudioRedirectionMode", 2);
             }
-            // 通过非脚本化接口把明文密码交给控件，由 RDP 加密通道发送；用户名和域需与登录身份一致才会自动登录。
+            // 有已保存的密码才显式代填；没有时不设置用户名/域也不注入密码，交给 Windows 原生登录界面。
+            IMsRdpClientNonScriptable nonScriptable = ocx as IMsRdpClientNonScriptable;
             if (!string.IsNullOrEmpty(password))
             {
-                IMsRdpClientNonScriptable nonScriptable = ocx as IMsRdpClientNonScriptable;
-                if (nonScriptable != null)
-                {
-                    nonScriptable.put_ClearTextPassword(password);
-                }
+                SetComProp(ocx, "UserName", Environment.UserName);
+                SetComProp(ocx, "Domain", ".");
+                if (nonScriptable != null) nonScriptable.put_ClearTextPassword(password);
             }
             IMsRdpExtendedSettings extendedSettings = (IMsRdpExtendedSettings)ocx;
             object val = true;
@@ -202,38 +162,12 @@ namespace MaaChildHost
         {
             private readonly RdpActiveXControl _owner;
             public RdpEventSink(RdpActiveXControl owner) { _owner = owner; }
-            public void OnConnecting() {}
             public void OnConnected() { if (_owner.Connected != null) _owner.Connected(_owner, EventArgs.Empty); }
             public void OnLoginComplete() { if (_owner.LoginComplete != null) _owner.LoginComplete(_owner, EventArgs.Empty); }
             public void OnDisconnected(int reason) { if (_owner.Disconnected != null) _owner.Disconnected(_owner, reason); }
-            public void OnEnterFullScreenMode() {}
-            public void OnLeaveFullScreenMode() {}
-            public void OnChannelReceivedData(string c, string d) {}
-            public void OnRequestGoFullScreen() {}
-            public void OnRequestLeaveFullScreen() {}
             public void OnFatalError(int err) { if (_owner.FatalError != null) _owner.FatalError(_owner, err); }
-            public void OnWarning(int w) {}
-            public void OnRemoteDesktopSizeChange(int w, int h) {}
-            public void OnIdleTimeoutNotification() {}
-            public void OnRequestContainerMinimize() {}
-            public void OnConfirmClose(out bool allowClose) { allowClose = true; }
-            public void OnReceivedTSPublicKey(string k, out bool c) { c = true; }
-            public void OnAutoReconnecting(int r, int a, out int s) { s = 0; }
-            public void OnAuthenticationWarningDisplayed() {}
-            public void OnAuthenticationWarningDismissed() {}
-            public void OnRemoteProgramResult(string p, int e, bool x) {}
-            public void OnRemoteProgramDisplayed(bool d, uint i) {}
-            public void OnRemoteWindowDisplayed(bool d, IntPtr h, int a) {}
             public void OnLogonError(int err) { if (_owner.LogonNotification != null) _owner.LogonNotification(_owner, err); }
-            public void OnFocusReleased(int d) {}
-            public void OnUserNameAcquired(string u) {}
-            public void OnMouseInputModeChanged(bool m) {}
-            public void OnServiceMessageReceived(string m) {}
-            public void OnConnectionBarPullDown() {}
-            public void OnNetworkStatusChanged(uint q, int b, int r) {}
-            public void OnDevicesButtonPressed() {}
             public void OnAutoReconnected() { if (_owner.LoginComplete != null) _owner.LoginComplete(_owner, EventArgs.Empty); }
-            public void OnAutoReconnecting2(int r, bool n, int a, int m) {}
         }
     }
     internal static class ChildLauncher
@@ -389,10 +323,9 @@ namespace MaaChildHost
             ClientSize = new Size(1600, 940);
             StartPosition = FormStartPosition.CenterScreen;
             Panel topPanel = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Color.FromArgb(245, 245, 247) };
-            const int reservedWidth = 200;
-            _lblStatus = new Label { Text = "正在初始化桌面分身...", AutoSize = false, Location = new Point(12, 3), Size = new Size(ClientSize.Width - reservedWidth, 34), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) };
-            _btnHide = new Button { Text = "隐藏至托盘", Location = new Point(ClientSize.Width - 180, 7), Anchor = AnchorStyles.Top | AnchorStyles.Right, Width = 85, Height = 26 };
-            _btnLogoff = new Button { Text = "注销分身", Location = new Point(ClientSize.Width - 87, 7), Anchor = AnchorStyles.Top | AnchorStyles.Right, Width = 75, Height = 26 };
+            _lblStatus = new Label { Text = "正在初始化桌面分身...", AutoSize = false, Location = new Point(12, 3), Size = new Size(316, 34), TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) };
+            _btnHide = new Button { Text = "隐藏至托盘", Location = new Point(340, 7), Width = 85, Height = 26 };
+            _btnLogoff = new Button { Text = "注销分身", Location = new Point(430, 7), Width = 75, Height = 26 };
             topPanel.Controls.Add(_lblStatus);
             topPanel.Controls.Add(_btnHide);
             topPanel.Controls.Add(_btnLogoff);
@@ -512,7 +445,7 @@ namespace MaaChildHost
                     if (sid.HasValue)
                     {
                         _childSessionId = _managedSessionId = sid;
-                        UpdateStatus("桌面分身运行中 (Child Session ID: " + sid + ")");
+                        UpdateStatus("桌面分身运行中");
                         if (_launchMaaEndOnConnect && !LaunchMaaEnd(_customTarget))
                         {
                             _canRetrySync = true;
@@ -624,7 +557,7 @@ namespace MaaChildHost
                 string cleanupWarning = ChildLauncher.Launch(targetSid.Value, target);
                 _customTarget = target;
                 _launchMaaEndOnConnect = false;
-                UpdateStatus(cleanupWarning ?? "已向 Child Session " + targetSid.Value + " 提交 MaaEnd 启动请求");
+                UpdateStatus(cleanupWarning ?? "已向桌面分身提交 MaaEnd 启动请求");
                 return true;
             }
             catch (Exception ex)
@@ -668,7 +601,7 @@ namespace MaaChildHost
                 {
                     if (active != (_childSessionId ?? _managedSessionId)) throw new InvalidOperationException("无法确认此会话由本窗口管理，未提交注销。");
                     NativeMethods.RequestLogoff(active.Value);
-                    UpdateStatus("已提交注销请求：" + active.Value);
+                    UpdateStatus("已提交注销请求");
                 }
             }
             catch (Exception ex)

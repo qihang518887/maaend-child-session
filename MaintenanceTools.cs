@@ -47,9 +47,8 @@ namespace MaaChildHost
     {
         public static void SavePassword(string password)
         {
-            byte[] plainBytes = Encoding.UTF8.GetBytes(password);
-            byte[] cipherBytes = ProtectedData.Protect(plainBytes, null, DataProtectionScope.CurrentUser);
-            string path = GetCredFilePath();
+            byte[] cipherBytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(password), null, DataProtectionScope.CurrentUser);
+            string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MaaEndChildSession", "session_cred.dat");
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             File.WriteAllBytes(path, cipherBytes);
         }
@@ -57,13 +56,10 @@ namespace MaaChildHost
     public class PasswordDialog : Form
     {
         public string EnteredPassword { get; private set; }
-        public bool RememberPassword { get; private set; }
-        private TextBox _txtPassword;
-        private CheckBox _chkRemember;
-        public PasswordDialog(bool saveOnly = false)
+        public PasswordDialog()
         {
-            Text = saveOnly ? "保存桌面分身登录凭据" : "重设桌面分身登录凭据";
-            ClientSize = new Size(380, 190);
+            Text = "桌面分身登录凭据";
+            ClientSize = new Size(380, 150);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             StartPosition = FormStartPosition.CenterScreen;
             MaximizeBox = false;
@@ -73,29 +69,17 @@ namespace MaaChildHost
                 Location = new Point(20, 15),
                 Size = new Size(340, 36)
             };
-            _txtPassword = new TextBox {
-                Location = new Point(20, 60),
+            TextBox txtPassword = new TextBox {
+                Location = new Point(20, 58),
                 Width = 340,
                 UseSystemPasswordChar = true
             };
-            _chkRemember = new CheckBox {
-                Visible = !saveOnly,
-                Text = "记住密码（取消勾选会清除已保存的凭据）",
-                Location = new Point(20, 95),
-                Width = 340,
-                Checked = true
-            };
-            Button btnOk = new Button { Text = saveOnly ? "保存" : "确定", Enabled = false, Location = new Point(190, 140), Width = 80, Height = 28, DialogResult = DialogResult.OK };
-            _txtPassword.TextChanged += (s, e) => btnOk.Enabled = _txtPassword.TextLength > 0;
-            Button btnCancel = new Button { Text = "取消", Location = new Point(280, 140), Width = 80, Height = 28, DialogResult = DialogResult.Cancel };
-            btnOk.Click += (s, e) => {
-                EnteredPassword = _txtPassword.Text;
-                RememberPassword = _chkRemember.Checked;
-                Close();
-            };
+            Button btnOk = new Button { Text = "保存", Enabled = false, Location = new Point(190, 105), Width = 80, Height = 28, DialogResult = DialogResult.OK };
+            txtPassword.TextChanged += (s, e) => btnOk.Enabled = txtPassword.TextLength > 0;
+            Button btnCancel = new Button { Text = "取消", Location = new Point(280, 105), Width = 80, Height = 28, DialogResult = DialogResult.Cancel };
+            btnOk.Click += (s, e) => { EnteredPassword = txtPassword.Text; Close(); };
             Controls.Add(lblInfo);
-            Controls.Add(_txtPassword);
-            Controls.Add(_chkRemember);
+            Controls.Add(txtPassword);
             Controls.Add(btnOk);
             Controls.Add(btnCancel);
             AcceptButton = btnOk;
@@ -505,7 +489,7 @@ namespace MaaChildHost
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             string pwd;
-            using (var dlg = new PasswordDialog(saveOnly: true))
+            using (var dlg = new PasswordDialog())
             {
                 if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrEmpty(dlg.EnteredPassword))
                 {

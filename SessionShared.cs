@@ -31,11 +31,16 @@ namespace MaaChildHost
         }
         public static string LoadPassword()
         {
-            byte[] bytes;
-            try { bytes = File.ReadAllBytes(GetCredFilePath()); }
-            catch (FileNotFoundException) { return null; }
-            catch (DirectoryNotFoundException) { return null; }
-            return Encoding.UTF8.GetString(ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
+            // 新位置按用户隔离；只读兼容旧版放在 EXE 旁的凭据。
+            foreach (string path in new[] { GetCredFilePath(), Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "session_cred.dat") })
+            {
+                byte[] bytes;
+                try { bytes = File.ReadAllBytes(path); }
+                catch (FileNotFoundException) { continue; }
+                catch (DirectoryNotFoundException) { continue; }
+                return Encoding.UTF8.GetString(ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser));
+            }
+            return null;
         }
     }
     internal static class Startup
