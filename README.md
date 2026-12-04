@@ -24,7 +24,7 @@
 | `MaaEndDiscovery.cs` | 注册表查询和固定磁盘搜索；编译进宿主，无额外运行时文件。 |
 | `maaend后台.exe` | 编译后的后台宿主，可直接放在 MaaEnd 同目录运行。 |
 | `一键开启RDP.bat` | 解除 TermService 禁用、开启本地监听与 Child Session。 |
-| `修复家庭版RDP.bat` | 家庭版转专业版 + 激活。 |
+| `修复家庭版RDP.bat`、`HWID_Activation.cmd` | 可选的家庭版转换与 HWID 激活工具，仅通过 Release 分发，不在源码仓库中维护。 |
 | `一键免密.bat` | 保存本机 DPAPI 凭据。 |
 | `环境检测.bat` | 环境自检。 |
 

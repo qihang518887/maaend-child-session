@@ -6,6 +6,11 @@ session_cred.dat
 *.zip
 *.exe
 
+# 家庭版转换与 HWID 工具只随 Release 分发
+修复家庭版RDP.bat
+MAS_AIO.cmd
+HWID_Activation.cmd
+
 # 临时文件与调试符号
 *.pdb
 *.obj
@@ -13,4 +18,3 @@ session_cred.dat
 *.suo
 .vs/
 *.orig
-HWID_Activation.cmd

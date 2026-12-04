@@ -9,6 +9,10 @@
 - WTS 会话查询在 `NativeMethods`，定向启动在 `ChildLauncher`。改启动或注销时核对目标是当前有效的子会话，不是宿主会话。启动路径还有拖放、CLI 和第二次运行宿主三个入口，不能只查按钮。
 - 密码由 `CredentialStore` 用当前用户的 DPAPI 处理。不要读取、打印、提交或打包工作目录中的 `session_cred.dat`。EXE 和 ZIP 仅作为 GitHub Release 附件，不纳入 Git。打包使用明确的文件清单，不要打包整个工作目录。
 
+## 仅随 Release 分发的工具
+
+家庭版转专业版和 HWID 激活是有意保留的可选功能，不是宿主依赖。`修复家庭版RDP.bat` 与 `HWID_Activation.cmd` 只随 GitHub Release 分发，不提交到 Git，也不并入宿主源码。制作 Windows 发布包时，将两份本地文件成对列入打包清单，并核对 ZIP 实际包含两者；不要因为源码检出中没有它们就删除该功能。普通 RDP 检测和配置脚本仍在仓库中维护。
+
 ## 怎样验证
 
 在仓库根目录用 PowerShell 和已安装的 Windows Framework 编译器做编译检查（不启动宿主）：
