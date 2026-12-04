@@ -24,7 +24,12 @@ namespace MaaChildHost
         public static uint? GetChildSessionId()
         {
             uint sid, host;
-            if (!WTSGetChildSessionId(out sid)) throw LastError("查询子会话失败");
+            if (!WTSGetChildSessionId(out sid))
+            {
+                // ERROR_NOT_FOUND：本机实测无子会话时返回 FALSE/1168，不能当成查询失败。
+                if (Marshal.GetLastWin32Error() == 1168) return null;
+                throw LastError("查询子会话失败");
+            }
             if (sid == NoChildSessionId) return null;
             if (!ProcessIdToSessionId(GetCurrentProcessId(), out host)) throw LastError("查询宿主会话失败");
             if (sid == host) throw new InvalidOperationException("目标是宿主会话，操作已拒绝。");
@@ -87,24 +92,24 @@ namespace MaaChildHost
         [DispId(12)] void OnRemoteDesktopSizeChange([In] int width, [In] int height);
         [DispId(13)] void OnIdleTimeoutNotification();
         [DispId(14)] void OnRequestContainerMinimize();
-        [DispId(15)] void OnConfirmClose([Out] out bool allowClose);
-        [DispId(16)] void OnReceivedTSPublicKey([In, MarshalAs(UnmanagedType.BStr)] string publicKey, [Out] out bool continueLogon);
+        [DispId(15)] void OnConfirmClose([Out, MarshalAs(UnmanagedType.VariantBool)] out bool allowClose);
+        [DispId(16)] void OnReceivedTSPublicKey([In, MarshalAs(UnmanagedType.BStr)] string publicKey, [Out, MarshalAs(UnmanagedType.VariantBool)] out bool continueLogon);
         [DispId(17)] void OnAutoReconnecting([In] int disconnectReason, [In] int attemptCount, [Out] out int continueStatus);
         [DispId(18)] void OnAuthenticationWarningDisplayed();
         [DispId(19)] void OnAuthenticationWarningDismissed();
-        [DispId(20)] void OnRemoteProgramResult([In, MarshalAs(UnmanagedType.BStr)] string remoteProgram, [In] int error, [In] bool isExecutable);
-        [DispId(21)] void OnRemoteProgramDisplayed([In] bool displayed, [In] uint displayInformation);
-        [DispId(29)] void OnRemoteWindowDisplayed([In] bool displayed, [In] ref IntPtr windowHandle, [In] int windowAttribute);
+        [DispId(20)] void OnRemoteProgramResult([In, MarshalAs(UnmanagedType.BStr)] string remoteProgram, [In] int error, [In, MarshalAs(UnmanagedType.VariantBool)] bool isExecutable);
+        [DispId(21)] void OnRemoteProgramDisplayed([In, MarshalAs(UnmanagedType.VariantBool)] bool displayed, [In] uint displayInformation);
+        [DispId(29)] void OnRemoteWindowDisplayed([In, MarshalAs(UnmanagedType.VariantBool)] bool displayed, [In] IntPtr windowHandle, [In] int windowAttribute);
         [DispId(22)] void OnLogonError([In] int errorCode);
         [DispId(23)] void OnFocusReleased([In] int direction);
         [DispId(24)] void OnUserNameAcquired([In, MarshalAs(UnmanagedType.BStr)] string userName);
-        [DispId(26)] void OnMouseInputModeChanged([In] bool isRelativeMouseMode);
+        [DispId(26)] void OnMouseInputModeChanged([In, MarshalAs(UnmanagedType.VariantBool)] bool isRelativeMouseMode);
         [DispId(28)] void OnServiceMessageReceived([In, MarshalAs(UnmanagedType.BStr)] string serviceMessage);
         [DispId(30)] void OnConnectionBarPullDown();
         [DispId(32)] void OnNetworkStatusChanged([In] uint qualityLevel, [In] int bandwidth, [In] int roundTripTime);
         [DispId(35)] void OnDevicesButtonPressed();
         [DispId(33)] void OnAutoReconnected();
-        [DispId(34)] void OnAutoReconnecting2([In] int disconnectReason, [In] bool networkAvailable, [In] int attemptCount, [In] int maxAttemptCount);
+        [DispId(34)] void OnAutoReconnecting2([In] int disconnectReason, [In, MarshalAs(UnmanagedType.VariantBool)] bool networkAvailable, [In] int attemptCount, [In] int maxAttemptCount);
     }
     internal sealed class RdpActiveXControl : AxHost
     {
@@ -144,7 +149,7 @@ namespace MaaChildHost
         }
         public void ConnectChild(int width, int height, string password)
         {
-            if (!IsHandleCreated) { IntPtr h = Handle; }
+            if (!IsHandleCreated) CreateControl();
             object ocx = GetOcx();
             if (ocx == null) throw new InvalidOperationException("RDP OCX not ready");
             SetComProp(ocx, "Server", "127.0.0.2");
@@ -169,7 +174,7 @@ namespace MaaChildHost
                 SetComProp(secured, "KeyboardHookMode", 1);
                 SetComProp(secured, "AudioRedirectionMode", 2);
             }
-            // 原生密码注入：直接将本地密码送入非脚本化客户端接口，彻底免除外部安全中心弹窗
+            // 通过非脚本化接口把明文密码交给控件，由 RDP 加密通道发送；用户名和域需与登录身份一致才会自动登录。
             if (!string.IsNullOrEmpty(password))
             {
                 IMsRdpClientNonScriptable nonScriptable = ocx as IMsRdpClientNonScriptable;
@@ -218,7 +223,7 @@ namespace MaaChildHost
             public void OnAuthenticationWarningDismissed() {}
             public void OnRemoteProgramResult(string p, int e, bool x) {}
             public void OnRemoteProgramDisplayed(bool d, uint i) {}
-            public void OnRemoteWindowDisplayed(bool d, ref IntPtr h, int a) {}
+            public void OnRemoteWindowDisplayed(bool d, IntPtr h, int a) {}
             public void OnLogonError(int err) { if (_owner.LogonNotification != null) _owner.LogonNotification(_owner, err); }
             public void OnFocusReleased(int d) {}
             public void OnUserNameAcquired(string u) {}
@@ -250,50 +255,54 @@ namespace MaaChildHost
             }
             finally { Marshal.ReleaseComObject(shell); }
         }
-        public static void Launch(uint sessionId, string path)
+        public static string Launch(uint sessionId, System.Diagnostics.ProcessStartInfo target)
         {
-            var target = string.Equals(Path.GetExtension(path), ".lnk", StringComparison.OrdinalIgnoreCase)
-                ? ReadShortcut(path) : new System.Diagnostics.ProcessStartInfo(path);
             Type schedulerType = Type.GetTypeFromProgID("Schedule.Service");
             if (schedulerType == null) throw new InvalidOperationException("未找到任务计划程序 COM 服务");
             object schedulerObj = Activator.CreateInstance(schedulerType);
             dynamic scheduler = schedulerObj;
-            scheduler.Connect();
-            dynamic rootFolder = scheduler.GetFolder("\\");
-            dynamic taskDef = scheduler.NewTask(0);
+            dynamic rootFolder = null, taskDef = null, action = null, registeredTask = null;
             string taskName = "MaaEnd-ChildLaunch-" + Guid.NewGuid().ToString("N");
-            string accountName = WindowsIdentity.GetCurrent().Name;
-            taskDef.RegistrationInfo.Author = "MaaEnd";
-            taskDef.Settings.Enabled = true;
-            taskDef.Settings.Hidden = true;
-            taskDef.Settings.AllowDemandStart = true;
-            taskDef.Settings.ExecutionTimeLimit = "PT0S";
-            taskDef.Settings.DisallowStartIfOnBatteries = false;
-            taskDef.Settings.StopIfGoingOnBatteries = false;
-            taskDef.Principal.UserId = accountName;
-            taskDef.Principal.LogonType = 3;
-            taskDef.Principal.RunLevel = 1;
-            dynamic action = taskDef.Actions.Create(0);
-            action.Path = target.FileName;
-            action.Arguments = target.Arguments;
-            action.WorkingDirectory = string.IsNullOrEmpty(target.WorkingDirectory) ? Path.GetDirectoryName(target.FileName) : target.WorkingDirectory;
-            dynamic registeredTask = rootFolder.RegisterTaskDefinition(
-                taskName, taskDef, 2, accountName, null, 3, null);
+            string cleanupWarning = null;
             try
             {
+                scheduler.Connect();
+                rootFolder = scheduler.GetFolder("\\");
+                taskDef = scheduler.NewTask(0);
+                string accountName = WindowsIdentity.GetCurrent().Name;
+                taskDef.RegistrationInfo.Author = "MaaEnd";
+                taskDef.Settings.Enabled = true;
+                taskDef.Settings.Hidden = true;
+                taskDef.Settings.AllowDemandStart = true;
+                taskDef.Settings.ExecutionTimeLimit = "PT0S";
+                taskDef.Settings.DisallowStartIfOnBatteries = false;
+                taskDef.Settings.StopIfGoingOnBatteries = false;
+                taskDef.Principal.UserId = accountName;
+                taskDef.Principal.LogonType = 3;
+                taskDef.Principal.RunLevel = 1;
+                action = taskDef.Actions.Create(0);
+                action.Path = target.FileName;
+                action.Arguments = target.Arguments;
+                action.WorkingDirectory = string.IsNullOrEmpty(target.WorkingDirectory) ? Path.GetDirectoryName(target.FileName) : target.WorkingDirectory;
+                registeredTask = rootFolder.RegisterTaskDefinition(
+                    taskName, taskDef, 2, accountName, null, 3, null);
                 if (NativeMethods.GetChildSessionId() != sessionId) throw new InvalidOperationException("目标子会话已改变，未提交启动请求。");
                 registeredTask.RunEx(null, 0x4, (int)sessionId, null);
             }
             finally
             {
-                try { rootFolder.DeleteTask(taskName, 0); }
-                catch (Exception ex) { Console.Error.WriteLine("无法清除临时计划任务 " + taskName + "：" + ex.Message); }
-                Marshal.ReleaseComObject(registeredTask);
-                Marshal.ReleaseComObject(action);
-                Marshal.ReleaseComObject(taskDef);
-                Marshal.ReleaseComObject(rootFolder);
+                if (registeredTask != null)
+                {
+                    try { rootFolder.DeleteTask(taskName, 0); }
+                    catch (Exception ex) { cleanupWarning = "临时计划任务 " + taskName + " 未能清除：" + ex.Message; }
+                    Marshal.ReleaseComObject(registeredTask);
+                }
+                if (action != null) Marshal.ReleaseComObject(action);
+                if (taskDef != null) Marshal.ReleaseComObject(taskDef);
+                if (rootFolder != null) Marshal.ReleaseComObject(rootFolder);
                 Marshal.ReleaseComObject(schedulerObj);
             }
+            return cleanupWarning;
         }
     }
     public class MainForm : Form
@@ -367,21 +376,23 @@ namespace MaaChildHost
         private uint? _managedSessionId;
         private bool _explicitExit = false;
         private bool _launchMaaEndOnConnect = false;
+        private System.Diagnostics.ProcessStartInfo _customTarget = null;
+        private string _password;
+        private bool _canReconnect;
 
-        private string _customMaaEndPath = null;
-
-        public MainForm(bool launchMaaEndOnConnect = false, string customMaaEndPath = null)
+        public MainForm(bool launchMaaEndOnConnect = false, System.Diagnostics.ProcessStartInfo customTarget = null)
         {
             _launchMaaEndOnConnect = launchMaaEndOnConnect;
-            _customMaaEndPath = customMaaEndPath;
+            _customTarget = customTarget;
         
             Text = "MaaEnd 桌面分身 (Windows 原生 Child Session)";
             ClientSize = new Size(1600, 940);
             StartPosition = FormStartPosition.CenterScreen;
             Panel topPanel = new Panel { Dock = DockStyle.Top, Height = 40, BackColor = Color.FromArgb(245, 245, 247) };
-            _lblStatus = new Label { Text = "正在初始化桌面分身...", AutoSize = true, Location = new Point(12, 12), Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) };
-            _btnHide = new Button { Text = "隐藏至托盘", Location = new Point(340, 7), Width = 85, Height = 26 };
-            _btnLogoff = new Button { Text = "注销分身", Location = new Point(430, 7), Width = 75, Height = 26 };
+            const int reservedWidth = 200;
+            _lblStatus = new Label { Text = "正在初始化桌面分身...", AutoSize = false, Location = new Point(12, 3), Size = new Size(ClientSize.Width - reservedWidth, 34), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right, TextAlign = ContentAlignment.MiddleLeft, Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold) };
+            _btnHide = new Button { Text = "隐藏至托盘", Location = new Point(ClientSize.Width - 180, 7), Anchor = AnchorStyles.Top | AnchorStyles.Right, Width = 85, Height = 26 };
+            _btnLogoff = new Button { Text = "注销分身", Location = new Point(ClientSize.Width - 87, 7), Anchor = AnchorStyles.Top | AnchorStyles.Right, Width = 75, Height = 26 };
             topPanel.Controls.Add(_lblStatus);
             topPanel.Controls.Add(_btnHide);
             topPanel.Controls.Add(_btnLogoff);
@@ -401,12 +412,8 @@ namespace MaaChildHost
                 string[] files = (string[])e.Data.GetData(DataFormats.FileDrop);
                 if (files != null && files.Length > 0)
                 {
-                    string resolved = ResolveMaaEndPath(files[0]);
-                    if (File.Exists(resolved))
-                    {
-                        _customMaaEndPath = resolved;
-                        LaunchMaaEnd();
-                    }
+                    System.Diagnostics.ProcessStartInfo target = ResolveMaaEndTarget(files[0]);
+                    if (target != null) LaunchMaaEnd(target);
                     else MessageBox.Show("找不到指定的 MaaEnd：" + files[0]);
                 }
             };
@@ -421,6 +428,7 @@ namespace MaaChildHost
             _trayRetry.Tick += delegate { EnsureTrayIcon(); };
             _trayMenu.Items.Add("显示/隐藏 桌面分身", null, delegate { ToggleVisibility(); });
             _trayMenu.Items.Add("注销分身并退出", null, delegate { DoLogoffAndExit(); });
+            _trayMenu.Items.Add("仅退出宿主（不注销分身）", null, delegate { ExitHost(); });
             _btnHide.Click += delegate(object s, EventArgs e) { HideToTray(); };
             _btnLogoff.Click += delegate(object s, EventArgs e) { DoLogoffAndExit(); };
             _rdpControl.Connected += delegate(object s, EventArgs e) { UpdateStatus("物理通道已连通，正在进入分身桌面..."); };
@@ -439,7 +447,10 @@ namespace MaaChildHost
                 _logonProblem = "ActiveX 登录：" + reason + " (代码: " + code + ")";
                 UpdateStatus(_logonProblem);
             };
-            _lblStatus.Click += delegate { if (_canRetrySync) OnLoginComplete(); };
+            _lblStatus.Click += delegate {
+                if (_canReconnect) StartConnection();
+                else if (_canRetrySync) OnLoginComplete();
+            };
             _rdpControl.Disconnected += delegate(object s, int reason) { OnConnectionLost("连接已断开 (代码: " + reason + ")"); };
             _rdpControl.FatalError += delegate(object s, int err) { OnConnectionLost("发生致命错误: " + err); };
         }
@@ -451,35 +462,45 @@ namespace MaaChildHost
             try { password = CredentialStore.LoadPassword(); }
             catch (Exception ex)
             {
-                MessageBox.Show("无法读取已保存的凭据，请运行【一键免密.bat】重新保存后再启动。\r\n" + ex.Message, "凭据读取失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show("无法读取已保存的凭据，请双击 MaaEnd-Tools.exe 选择 3 重新保存后再启动。\r\n" + ex.Message, "凭据读取失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 _explicitExit = true;
                 Close();
                 return;
             }
-            StartConnection(password);
+            _password = password;
+            StartConnection();
         }
-        private void StartConnection(string password)
+        private void StartConnection()
         {
+            _canReconnect = false;
+            _canRetrySync = false;
+            _syncGeneration++;
+            _childSessionId = null;
+            _connectionProblem = null;
             try
             {
                 NativeMethods.EnableChildSessions();
                 UpdateStatus("正在连接原生 Child Session (1600x900)...");
-                _rdpControl.ConnectChild(1600, 900, password);
+                _rdpControl.ConnectChild(1600, 900, _password);
             }
             catch (Exception ex)
             {
-                UpdateStatus("连接失败: " + ex.Message);
+                _canReconnect = true;
+                UpdateStatus("连接失败: " + ex.Message + "；点击状态文字重试连接。");
             }
         }
         private string _logonProblem;
+        private string _connectionProblem;
         private int _syncGeneration;
         private bool _canRetrySync;
         private async void OnLoginComplete()
         {
             if (InvokeRequired) { Invoke(new Action(OnLoginComplete)); return; }
             _logonProblem = null;
+            _connectionProblem = null;
             int generation = ++_syncGeneration;
             _canRetrySync = false;
+            _canReconnect = false;
             _childSessionId = null;
             UpdateStatus("已登录，正在获取子会话 ID...");
             var elapsed = System.Diagnostics.Stopwatch.StartNew();
@@ -492,10 +513,10 @@ namespace MaaChildHost
                     {
                         _childSessionId = _managedSessionId = sid;
                         UpdateStatus("桌面分身运行中 (Child Session ID: " + sid + ")");
-                        if (_launchMaaEndOnConnect)
+                        if (_launchMaaEndOnConnect && !LaunchMaaEnd(_customTarget))
                         {
-                            _launchMaaEndOnConnect = false;
-                            LaunchMaaEnd();
+                            _canRetrySync = true;
+                            UpdateStatus("自动启动未完成；点击状态文字重试。");
                         }
                         return;
                     }
@@ -514,8 +535,10 @@ namespace MaaChildHost
             if (InvokeRequired) { Invoke(new Action<string>(OnConnectionLost), reasonMsg); return; }
             _syncGeneration++;
             _canRetrySync = false;
+            _canReconnect = true;
             _childSessionId = null;
-            UpdateStatus(_logonProblem == null ? reasonMsg : _logonProblem + "；" + reasonMsg);
+            if (_connectionProblem == null) _connectionProblem = reasonMsg;
+            UpdateStatus((_logonProblem == null ? _connectionProblem : _logonProblem + "；" + _connectionProblem) + "；点击状态文字重新连接。");
         }
         private void UpdateStatus(string msg)
         {
@@ -566,77 +589,49 @@ namespace MaaChildHost
                 return dialog.ShowDialog() == DialogResult.OK ? (string)choices.SelectedItem : null;
             }
         }
-        public static string ResolveMaaEndPath(string customPath)
+        public static System.Diagnostics.ProcessStartInfo ResolveMaaEndTarget(string customPath)
         {
-            if (customPath == null) return ChooseMaaEndPath();
+            if (customPath == null) customPath = ChooseMaaEndPath();
+            if (customPath == null) return null;
             customPath = customPath.Trim('"');
-            if (customPath.Length != 0)
+            if (customPath.Length == 0) return null;
+            if (customPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(customPath))
             {
-                if (customPath.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(customPath))
-                {
-                    try
-                    {
-                        ChildLauncher.ReadShortcut(customPath);
-                        return Path.GetFullPath(customPath);
-                    }
-                    catch { }
-                }
-                if (File.Exists(customPath) && string.Equals(Path.GetExtension(customPath), ".exe", StringComparison.OrdinalIgnoreCase)) return Path.GetFullPath(customPath);
-                if (Directory.Exists(customPath))
-                {
-                    string cand = Path.Combine(customPath, "MaaEnd.exe");
-                    if (File.Exists(cand)) return Path.GetFullPath(cand);
-                }
+                try { return ChildLauncher.ReadShortcut(customPath); }
+                catch { return null; }
             }
+            if (File.Exists(customPath) && string.Equals(Path.GetExtension(customPath), ".exe", StringComparison.OrdinalIgnoreCase))
+                return new System.Diagnostics.ProcessStartInfo(Path.GetFullPath(customPath));
             return null;
         }
 
-        private void LaunchMaaEnd()
+        private bool LaunchMaaEnd(System.Diagnostics.ProcessStartInfo target)
         {
             uint? targetSid = VerifyTargetSession();
             if (!targetSid.HasValue)
             {
                 MessageBox.Show("桌面分身会话未就绪或已失效，操作已终止。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                return false;
             }
-            string exe = ResolveMaaEndPath(_customMaaEndPath);
-            if (exe == null && _customMaaEndPath == null) return;
-            if (!File.Exists(exe))
+            if (!File.Exists(target.FileName))
             {
-                MessageBox.Show("未找到 MaaEnd: " + _customMaaEndPath + "\r\n\r\n提示：您可以直接将 MaaEnd.exe 或其快捷方式拖拽到启动脚本上运行。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
+                MessageBox.Show("未找到 MaaEnd: " + target.FileName + "\r\n\r\n提示：您可以直接将 MaaEnd.exe 或其快捷方式拖拽到启动脚本上运行。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
             }
-            _customMaaEndPath = exe;
-            if (VerifyTargetSession() != targetSid) return;
+            if (VerifyTargetSession() != targetSid) return false;
             try
             {
-                ChildLauncher.Launch(targetSid.Value, exe);
-                UpdateStatus("已向 Child Session " + targetSid.Value + " 提交 MaaEnd 启动请求");
+                string cleanupWarning = ChildLauncher.Launch(targetSid.Value, target);
+                _customTarget = target;
+                _launchMaaEndOnConnect = false;
+                UpdateStatus(cleanupWarning ?? "已向 Child Session " + targetSid.Value + " 提交 MaaEnd 启动请求");
+                return true;
             }
             catch (Exception ex)
             {
                 MessageBox.Show("提交启动失败: " + ex.Message, "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return false;
             }
-        }
-
-        public static string ResolveGamePath()
-        {
-            string[] candidates = new string[]
-            {
-                @"D:\Program Files (x86)\Hypergryph Launcher\Launcher.exe",
-                @"C:\Program Files (x86)\Hypergryph Launcher\Launcher.exe",
-                @"D:\Program Files\Hypergryph Launcher\Launcher.exe",
-                @"C:\Program Files\Hypergryph Launcher\Launcher.exe",
-                @"D:\Program Files (x86)\Hypergryph Launcher\games\Endfield Game\Endfield.exe",
-                @"C:\Program Files (x86)\Hypergryph Launcher\games\Endfield Game\Endfield.exe",
-                @"D:\Program Files\Hypergryph Launcher\games\Endfield Game\Endfield.exe",
-                @"C:\Program Files\Hypergryph Launcher\games\Endfield Game\Endfield.exe"
-            };
-            foreach (string p in candidates)
-            {
-                if (File.Exists(p)) return p;
-            }
-            return null;
         }
 
         private void HideToTray()
@@ -655,7 +650,7 @@ namespace MaaChildHost
         }
         private void ToggleVisibility()
         {
-            if (Visible)
+            if (Visible && WindowState != FormWindowState.Minimized)
             {
                 HideToTray();
             }
@@ -669,11 +664,7 @@ namespace MaaChildHost
             try
             {
                 uint? active = NativeMethods.GetChildSessionId();
-                if (!active.HasValue)
-                {
-                    if (MessageBox.Show(this, "当前没有子会话。要仅退出宿主吗？", "注销分身", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                }
-                else
+                if (active.HasValue)
                 {
                     if (active != (_childSessionId ?? _managedSessionId)) throw new InvalidOperationException("无法确认此会话由本窗口管理，未提交注销。");
                     NativeMethods.RequestLogoff(active.Value);
@@ -686,6 +677,10 @@ namespace MaaChildHost
                 MessageBox.Show(this, ex.Message, "未能注销分身", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
+            ExitHost();
+        }
+        private void ExitHost()
+        {
             _explicitExit = true;
             _childSessionId = null;
             _managedSessionId = null;
@@ -722,7 +717,7 @@ namespace MaaChildHost
             switch (args[0].ToLowerInvariant())
             {
                 case "--start": case "--launch-maaend": return args.Length == 1 || (args.Length == 2 && !string.IsNullOrWhiteSpace(args[1]) && !args[1].StartsWith("-", StringComparison.Ordinal));
-                case "--status": case "--show": case "--logoff": case "--launch-game": case "--no-auto-launch": return args.Length == 1;
+                case "--status": case "--show": case "--logoff": case "--no-auto-launch": return args.Length == 1;
                 default: return args.Length == 1 && !string.IsNullOrWhiteSpace(args[0]) && !args[0].StartsWith("-", StringComparison.Ordinal) && !args[0].StartsWith("/", StringComparison.Ordinal);
             }
         }
@@ -747,10 +742,18 @@ namespace MaaChildHost
             string callerSid = Startup.TakeCallerSid(ref args);
             if (!ValidArguments(args))
             {
-                Startup.EntryError("参数无效。用法：宿主 [目标路径 | --start [路径] | --no-auto-launch | --status | --show | --logoff | --launch-maaend [路径] | --launch-game]", 2);
+                Startup.EntryError("参数无效。用法：宿主 [目标路径 | --start [路径] | --no-auto-launch | --status | --show | --logoff | --launch-maaend [路径]]", 2);
                 return;
             }
-            if (!Startup.CanRun(args, callerSid, true)) return;
+            bool statusOnly = args.Length == 1 && string.Equals(args[0], "--status", StringComparison.OrdinalIgnoreCase);
+            bool showOnly = args.Length == 1 && string.Equals(args[0], "--show", StringComparison.OrdinalIgnoreCase);
+            // 已运行的宿主可直接恢复；只有事件句柄拒绝访问时才需要提权。
+            if (args.Length == 0 || showOnly)
+            {
+                try { if (ShowExistingHost()) return; }
+                catch (UnauthorizedAccessException) { }
+            }
+            if (!Startup.CanRun(args, callerSid, !statusOnly)) return;
             if (args != null && args.Length > 0)
             {
                 string cmd = args[0].ToLowerInvariant();
@@ -766,7 +769,7 @@ namespace MaaChildHost
                     Environment.ExitCode = 1;
                     return;
                 }
-                else if (cmd == "--status" || cmd == "--logoff" || cmd == "--launch-maaend" || cmd == "--launch-game")
+                else if (cmd == "--status" || cmd == "--logoff" || cmd == "--launch-maaend")
                 {
                     NativeMethods.AttachConsole(NativeMethods.ATTACH_PARENT_PROCESS);
                     try
@@ -785,10 +788,11 @@ namespace MaaChildHost
                         else
                         {
                             if (!sid.HasValue) throw new InvalidOperationException("没有运行中的子会话。");
-                            string target = cmd == "--launch-game" ? MainForm.ResolveGamePath() : MainForm.ResolveMaaEndPath(args.Length > 1 ? args[1] : null);
-                            if (!File.Exists(target)) throw new InvalidOperationException("未找到或未选择启动目标。");
-                            ChildLauncher.Launch(sid.Value, target);
-                            Console.WriteLine("已向子会话 " + sid.Value + " 提交启动请求：" + target);
+                            System.Diagnostics.ProcessStartInfo target = MainForm.ResolveMaaEndTarget(args.Length > 1 ? args[1] : null);
+                            if (target == null || !File.Exists(target.FileName)) throw new InvalidOperationException("未找到或未选择启动目标。");
+                            string cleanupWarning = ChildLauncher.Launch(sid.Value, target);
+                            Console.WriteLine("已向子会话 " + sid.Value + " 提交启动请求：" + target.FileName);
+                            if (cleanupWarning != null) Console.Error.WriteLine(cleanupWarning);
                         }
                     }
                     catch (Exception ex) { Console.Error.WriteLine(cmd + ": " + ex.Message); Environment.ExitCode = 1; }
@@ -797,11 +801,11 @@ namespace MaaChildHost
             }
             string customMaaEnd = null;
             bool autoLaunchMaaEnd = args.Length == 0;
+            System.Diagnostics.ProcessStartInfo customTarget = null;
 
             if (args != null && args.Length > 0)
             {
                 string cmd = args[0].ToLowerInvariant();
-                string first = args[0].Trim('"');
 
                 if (cmd == "--start")
                 {
@@ -812,9 +816,9 @@ namespace MaaChildHost
                 {
                     autoLaunchMaaEnd = false;
                 }
-                else if (!first.StartsWith("-", StringComparison.Ordinal) || File.Exists(first) || Directory.Exists(first))
+                else
                 {
-                    customMaaEnd = first;
+                    customMaaEnd = args[0].Trim('"');
                     autoLaunchMaaEnd = true;
                 }
             }
@@ -824,24 +828,25 @@ namespace MaaChildHost
             {
                 if (!createdNew)
                 {
+                    try
+                    {
+                        if (!ShowExistingHost()) Startup.EntryError("已有宿主，但恢复窗口的入口尚未就绪，请稍后重试。", 1);
+                    }
+                    catch (UnauthorizedAccessException ex) { Startup.EntryError("无法通知现有宿主：" + ex.Message, 1); }
+
                     if (args.Length != 0 && autoLaunchMaaEnd)
                     {
                         try
                         {
                             uint? sid = NativeMethods.GetChildSessionId();
                             if (!sid.HasValue) throw new InvalidOperationException("没有运行中的子会话。");
-                            string exe = MainForm.ResolveMaaEndPath(customMaaEnd);
-                            if (!File.Exists(exe)) throw new InvalidOperationException("未找到或未选择 MaaEnd：" + customMaaEnd);
-                            ChildLauncher.Launch(sid.Value, exe);
+                            System.Diagnostics.ProcessStartInfo target = MainForm.ResolveMaaEndTarget(customMaaEnd);
+                            if (target == null || !File.Exists(target.FileName)) throw new InvalidOperationException("未找到或未选择 MaaEnd：" + customMaaEnd);
+                            string cleanupWarning = ChildLauncher.Launch(sid.Value, target);
+                            if (cleanupWarning != null) MessageBox.Show(cleanupWarning, "启动已提交", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         }
                         catch (Exception ex) { MessageBox.Show("未能提交启动请求：" + ex.Message); Environment.ExitCode = 1; }
                     }
-
-                    try
-                    {
-                        if (!ShowExistingHost()) Startup.EntryError("已有宿主，但恢复窗口的入口尚未就绪，请稍后重试。", 1);
-                    }
-                    catch (UnauthorizedAccessException ex) { Startup.EntryError("无法通知现有宿主：" + ex.Message, 1); }
                     return;
                 }
                 Application.EnableVisualStyles();
@@ -858,16 +863,15 @@ namespace MaaChildHost
                     {
                         if (autoLaunchMaaEnd)
                         {
-                            string resolved = MainForm.ResolveMaaEndPath(customMaaEnd);
-                            if (resolved == null)
+                            customTarget = MainForm.ResolveMaaEndTarget(customMaaEnd);
+                            if (customTarget == null)
                             {
                                 if (customMaaEnd != null) MessageBox.Show("找不到指定的 MaaEnd：" + customMaaEnd);
                                 Environment.ExitCode = 1;
                                 return;
                             }
-                            customMaaEnd = resolved;
                         }
-                        Application.Run(new MainForm(autoLaunchMaaEnd, customMaaEnd));
+                        Application.Run(new MainForm(autoLaunchMaaEnd, customTarget));
                     }
                     finally { if (listener.Unregister(drained)) drained.WaitOne(); }
                 }

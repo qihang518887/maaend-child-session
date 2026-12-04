@@ -289,7 +289,7 @@ namespace MaaChildHost
                     Console.ForegroundColor = ConsoleColor.Red;
                     Console.WriteLine("FAIL (未开启或无法读取: " + denyTS + ")");
                     Console.ResetColor();
-                    Console.WriteLine(policyValue.HasValue ? "      组策略禁止远程桌面，请联系策略管理员；本地修复不会覆盖它。" : denyTS == -1 ? "      请先核对读取配置的权限。" : "      可运行【一键开启RDP.bat】开启本地监听。");
+                    Console.WriteLine(policyValue.HasValue ? "      组策略禁止远程桌面，请联系策略管理员；本地修复不会覆盖它。" : denyTS == -1 ? "      请先核对读取配置的权限。" : "      可在维护工具菜单选择 2 开启本地监听。");
                 }
                 if (listening == false)
                 {
@@ -343,11 +343,11 @@ namespace MaaChildHost
             try
             {
                 Console.WriteLine(CredentialStore.LoadPassword() == null
-                    ? "INFO (未配置；可运行【一键免密.bat】保存)" : "OK (已配置，DPAPI 解密通过)");
+                    ? "INFO (未配置；可在维护工具菜单选择 3 保存)" : "OK (已配置，DPAPI 解密通过)");
             }
             catch (Exception ex)
             {
-                Console.WriteLine("FAIL (无法读取或解密，请运行【一键免密.bat】重新保存)：" + ex.Message);
+                Console.WriteLine("FAIL (无法读取或解密，请在维护工具菜单选择 3 重新保存)：" + ex.Message);
                 failCount++;
             }
 
@@ -399,120 +399,180 @@ namespace MaaChildHost
             if (repairFailed == true || failCount != 0) return 1;
             return listening.HasValue && hostFound ? 0 : 2;
         }
+        private enum ToolCommand { None, Check, FixRdp, SetupCred }
+        private const string ElevationActionArg = "--elevated-action=2";
+        private static void OpenMenuConsole(out bool allocated)
+        {
+            NativeMethods.AttachConsole(NativeMethods.ATTACH_PARENT_PROCESS);
+            IntPtr output = NativeMethods.GetStdHandle(-11);
+            allocated = (output == IntPtr.Zero || output == new IntPtr(-1)) && NativeMethods.AllocConsole();
+            NativeMethods.SetConsoleOutputCP(65001);
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true });
+            try { Console.Title = "MaaEnd 桌面分身 - 维护工具"; } catch { }
+        }
+        private static void WaitForExitKey()
+        {
+            Console.WriteLine();
+            Console.WriteLine("按任意键退出...");
+            try { Console.ReadKey(); } catch { }
+        }
+        private static ToolCommand ShowMenu()
+        {
+            while (true)
+            {
+                Console.WriteLine();
+                Console.WriteLine("======================================================");
+                Console.WriteLine("        MaaEnd 桌面分身 - 维护工具");
+                Console.WriteLine("======================================================");
+                Console.WriteLine("  1. 环境检测（只读）");
+                Console.WriteLine("  2. 一键开启 RDP（需要管理员权限）");
+                Console.WriteLine("  3. 一键免密（保存当前账户密码）");
+                Console.WriteLine("  0. 退出");
+                Console.Write("请选择 [0-3]: ");
+                string input = Console.ReadLine();
+                if (input == null) return ToolCommand.None;
+                switch (input.Trim())
+                {
+                    case "0": return ToolCommand.None;
+                    case "1": return ToolCommand.Check;
+                    case "2": return ToolCommand.FixRdp;
+                    case "3": return ToolCommand.SetupCred;
+                    default: Console.WriteLine("无效选择，请输入 0-3。"); break;
+                }
+            }
+        }
+        private static int RunFixRdp()
+        {
+            NativeMethods.AttachConsole(NativeMethods.ATTACH_PARENT_PROCESS);
+            Console.WriteLine("======================================================");
+            Console.WriteLine("           正在一键配置并修复本地 RDP 环境");
+            Console.WriteLine("======================================================");
+            bool repairFailed = false;
+            try
+            {
+                if (ReadRdpGroupPolicy().GetValueOrDefault() != 0)
+                    throw new InvalidOperationException("组策略禁止远程桌面，未更改本机配置。请联系策略管理员。");
+                Console.Write("[1/3] 配置远程桌面核心服务 (TermService) ... ");
+                using (var service = new System.ServiceProcess.ServiceController("TermService"))
+                {
+                    var timeout = TimeSpan.FromSeconds(15);
+                    if (service.StartType == System.ServiceProcess.ServiceStartMode.Disabled)
+                    {
+                        var config = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"), "config TermService start= demand") { UseShellExecute = false, CreateNoWindow = true };
+                        using (var proc = System.Diagnostics.Process.Start(config))
+                        {
+                            if (!proc.WaitForExit((int)timeout.TotalMilliseconds)) throw new TimeoutException("更改服务启动类型超时");
+                            if (proc.ExitCode != 0) throw new System.ComponentModel.Win32Exception(proc.ExitCode);
+                        }
+                    }
+                    if (service.Status == System.ServiceProcess.ServiceControllerStatus.StopPending)
+                        service.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Stopped, timeout);
+                    if (service.Status == System.ServiceProcess.ServiceControllerStatus.Stopped) service.Start();
+                    else if (service.Status == System.ServiceProcess.ServiceControllerStatus.Paused) service.Continue();
+                    service.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Running, timeout);
+                }
+                Console.WriteLine("OK (Running)");
+
+                Console.Write("[2/3] 开启本地 RDP 监听策略 (fDenyTSConnections) ... ");
+                using (var rdpKey = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Control\Terminal Server"))
+                {
+                    rdpKey.SetValue("fDenyTSConnections", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                }
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.WriteLine("OK");
+                Console.ResetColor();
+
+                Console.Write("[3/3] 激活内核 Child Session API ... ");
+                if (!NativeMethods.WTSEnableChildSessions(true)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                Console.WriteLine("已提交启用请求");
+            }
+            catch (Exception ex)
+            {
+                repairFailed = true;
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine("FAIL (" + ex.Message + ")");
+                Console.ResetColor();
+            }
+
+            Console.WriteLine();
+            Console.WriteLine("修复配置执行完成，正在运行环境检测...");
+            Console.WriteLine();
+            return RunEnvironmentDiagnostics(repairFailed);
+        }
+        private static int RunSetupCred()
+        {
+            NativeMethods.AttachConsole(NativeMethods.ATTACH_PARENT_PROCESS);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            string pwd;
+            using (var dlg = new PasswordDialog(saveOnly: true))
+            {
+                if (dlg.ShowDialog() != DialogResult.OK || string.IsNullOrEmpty(dlg.EnteredPassword))
+                {
+                    Console.WriteLine("[MaaEnd-Tools] Cancelled by user.");
+                    return 1;
+                }
+                pwd = dlg.EnteredPassword;
+            }
+            try
+            {
+                CredentialStore.SavePassword(pwd);
+                Console.WriteLine("[MaaEnd-Tools] SUCCESS: 登录凭据已保存。");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[MaaEnd-Tools] ERROR: " + ex.Message);
+                return 1;
+            }
+        }
         [STAThread]
         public static void Main(string[] args)
         {
             string callerSid = Startup.TakeCallerSid(ref args);
-            string cmd = args.Length == 1 ? args[0].ToLowerInvariant() : "";
-            bool check = cmd == "--check" || cmd == "-c";
-            if (!check && cmd != "--fix-rdp" && cmd != "-f" && cmd != "--setup-cred" && cmd != "-s")
+            bool menu = callerSid == null;
+            bool menuConsole = false;
+            ToolCommand command;
+            if (menu)
             {
-                Startup.EntryError("请双击【环境检测.bat】、【一键开启RDP.bat】或【一键免密.bat】选择操作。", 2);
-                return;
+                if (args.Length != 0)
+                {
+                    Startup.EntryError("请直接双击本程序，按菜单选择操作。", 2);
+                    return;
+                }
+                OpenMenuConsole(out menuConsole);
+                command = ShowMenu();
+                if (command == ToolCommand.None) return;
+                args = command == ToolCommand.FixRdp ? new[] { ElevationActionArg } : new string[0];
             }
-            if (!Startup.CanRun(args, callerSid, !check)) return;
-            if (check)
+            else
             {
-                Environment.ExitCode = RunEnvironmentDiagnostics();
-                return;
+                if (args.Length != 1 || args[0] != ElevationActionArg)
+                {
+                    Startup.EntryError("不支持的提权请求。", 1);
+                    return;
+                }
+                command = ToolCommand.FixRdp;
             }
-            if (cmd == "--fix-rdp" || cmd == "-f")
+            try
             {
-                NativeMethods.AttachConsole(NativeMethods.ATTACH_PARENT_PROCESS);
-                Console.WriteLine("======================================================");
-                Console.WriteLine("           正在一键配置并修复本地 RDP 环境");
-                Console.WriteLine("======================================================");
-                bool repairFailed = false;
-                try
+                if (!Startup.CanRun(args, callerSid, command == ToolCommand.FixRdp)) return;
+                switch (command)
                 {
-                    if (ReadRdpGroupPolicy().GetValueOrDefault() != 0)
-                        throw new InvalidOperationException("组策略禁止远程桌面，未更改本机配置。请联系策略管理员。");
-                    Console.Write("[1/3] 配置远程桌面核心服务 (TermService) ... ");
-                    using (var service = new System.ServiceProcess.ServiceController("TermService"))
-                    {
-                        var timeout = TimeSpan.FromSeconds(15);
-                        if (service.StartType == System.ServiceProcess.ServiceStartMode.Disabled)
-                        {
-                            var config = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "sc.exe"), "config TermService start= demand") { UseShellExecute = false, CreateNoWindow = true };
-                            using (var proc = System.Diagnostics.Process.Start(config))
-                            {
-                                if (!proc.WaitForExit((int)timeout.TotalMilliseconds)) throw new TimeoutException("更改服务启动类型超时");
-                                if (proc.ExitCode != 0) throw new System.ComponentModel.Win32Exception(proc.ExitCode);
-                            }
-                        }
-                        if (service.Status == System.ServiceProcess.ServiceControllerStatus.StopPending)
-                            service.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Stopped, timeout);
-                        if (service.Status == System.ServiceProcess.ServiceControllerStatus.Stopped) service.Start();
-                        else if (service.Status == System.ServiceProcess.ServiceControllerStatus.Paused) service.Continue();
-                        service.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Running, timeout);
-                    }
-                    Console.WriteLine("OK (Running)");
-
-                    Console.Write("[2/3] 开启本地 RDP 监听策略 (fDenyTSConnections) ... ");
-                    using (var rdpKey = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Control\Terminal Server"))
-                    {
-                        rdpKey.SetValue("fDenyTSConnections", 0, Microsoft.Win32.RegistryValueKind.DWord);
-                    }
-                    Console.ForegroundColor = ConsoleColor.Green;
-                    Console.WriteLine("OK");
-                    Console.ResetColor();
-
-                    Console.Write("[3/3] 激活内核 Child Session API ... ");
-                    if (!NativeMethods.WTSEnableChildSessions(true)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-                    Console.WriteLine("已提交启用请求");
+                    case ToolCommand.Check:
+                        Environment.ExitCode = RunEnvironmentDiagnostics();
+                        break;
+                    case ToolCommand.FixRdp:
+                        Environment.ExitCode = RunFixRdp();
+                        break;
+                    case ToolCommand.SetupCred:
+                        Environment.ExitCode = RunSetupCred();
+                        break;
                 }
-                catch (Exception ex)
-                {
-                    repairFailed = true;
-                    Console.ForegroundColor = ConsoleColor.Red;
-                    Console.WriteLine("FAIL (" + ex.Message + ")");
-                    Console.ResetColor();
-                }
-
-                Console.WriteLine();
-                Console.WriteLine("修复配置执行完成，正在运行环境检测...");
-                Console.WriteLine();
-                Environment.ExitCode = RunEnvironmentDiagnostics(repairFailed);
-                return;
             }
-            if (cmd == "--setup-cred" || cmd == "-s")
+            finally
             {
-                NativeMethods.AttachConsole(NativeMethods.ATTACH_PARENT_PROCESS);
-                string pwd = null;
-                if (Console.IsInputRedirected)
-                {
-                    pwd = Console.ReadLine();
-                }
-                if (string.IsNullOrEmpty(pwd))
-                {
-                    Application.EnableVisualStyles();
-                    Application.SetCompatibleTextRenderingDefault(false);
-                    using (var dlg = new PasswordDialog(saveOnly: true))
-                    {
-                        if (dlg.ShowDialog() == DialogResult.OK && !string.IsNullOrEmpty(dlg.EnteredPassword))
-                        {
-                            pwd = dlg.EnteredPassword;
-                        }
-                        else
-                        {
-                            Console.WriteLine("[MaaEnd-Tools] Cancelled by user.");
-                            Environment.Exit(1);
-                            return;
-                        }
-                    }
-                }
-                try
-                {
-                    CredentialStore.SavePassword(pwd);
-                    Console.WriteLine("[MaaEnd-Tools] SUCCESS: 登录凭据已保存。");
-                    Environment.Exit(0);
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine("[MaaEnd-Tools] ERROR: " + ex.Message);
-                    Environment.Exit(1);
-                }
-                return;
+                if (menu && menuConsole) WaitForExitKey();
             }
         }
     }

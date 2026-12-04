@@ -12,8 +12,6 @@ namespace MaaChildHost
         private const string Exe = "MaaEnd.exe";
         private const string CurrentVersion = @"SOFTWARE\Microsoft\Windows\CurrentVersion\";
 
-        internal static string[] Find() { return Find(CancellationToken.None); }
-
         internal static string[] Find(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
@@ -87,8 +85,6 @@ namespace MaaChildHost
             if (string.Equals(Path.GetFileName(path), Exe, StringComparison.OrdinalIgnoreCase) && File.Exists(path))
                 hits.Add(Path.GetFullPath(path));
         }
-
-        internal static string[] ScanRoots(string[] roots) { return ScanRoots(roots, CancellationToken.None); }
 
         internal static string[] ScanRoots(string[] roots, CancellationToken token)
         {
