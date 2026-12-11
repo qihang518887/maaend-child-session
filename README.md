@@ -1,6 +1,13 @@
 # MaaEnd 桌面分身
 
-通过 Windows 原生 Child Session 在独立桌面运行 MaaEnd，主桌面可继续使用。
+把 MaaEnd 放进 Windows 原生子会话（Child Session）运行，主桌面留给你继续使用。宿主可以隐藏到托盘；它不会下载、安装或修改 MaaEnd。
+
+**[下载最新版](https://github.com/qihang518887/maaend-child-session/releases/latest)** · 已配置好分身环境，只需下载 `MaaEnd-ChildSession.exe`；首次配置或需要排障，请选 Windows ZIP。
+
+## 灵感与致谢
+
+- **桌面分身来自哪里？** 感谢 [BetterGI（更好的原神）](https://github.com/babalae/better-genshin-impact) 的作者和贡献者。把 Windows Child Session 用作自动化程序的独立桌面，这个想法来自 BGI 的[桌面分身实现](https://github.com/babalae/better-genshin-impact/tree/main/BetterGenshinImpact/Service/ChildSession)。本项目将这个思路用于 MaaEnd。
+- **为什么找程序不用遍历文件夹？** 感谢 Lemxy 和 [WinRust](https://github.com/Lemxy/WinRust) 的贡献者。这里的 NTFS 搜索参考了 [rust-search 的卷枚举实现](https://github.com/Lemxy/WinRust/blob/c46def6e53f3c747c3c514b2b401f93291d2b04e/plugins/rust-search/src/main.rs#L195-L259)：用 `FSCTL_ENUM_USN_DATA` 分批读取文件记录。宿主用 C# 实现精确文件名匹配，只为命中项解析路径，不安装 WinRust，也不创建常驻索引。WinRust 的 MIT 许可声明附在文末。
 
 ## 双击使用，不用输入命令
 
@@ -13,7 +20,17 @@
 
 维护工具的“一键免密”选项只负责保存密码，可以取消而不改动原凭据。需要更换已保存的密码时，再在维护工具菜单选择 3。新保存的凭据使用当前账户的 Windows DPAPI 加密，位置是 `%LOCALAPPDATA%\MaaEndChildSession\session_cred.dat`。读取或解密失败时会提示重新保存；不要分享任何凭据文件。分辨率为 1600×900，宿主按原像素显示，不做缩放。
 
-宿主会在主桌面请求 UAC 提权，只支持同一账户确认；若输入另一管理员账户的凭据，宿主会停止，而不会使用该账户保存密码或创建分身。显式指定程序或快捷方式时只认该目标，失效不会改开其他副本。快捷方式须指向存在的 EXE，并沿用其参数和工作目录；请只拖入自己信任的快捷方式。自动查找顺序：宿主目录 → 它的 `MaaEnd` 子目录 → Windows App Paths、卸载记录和常见安装位置 → 已就绪的本地固定磁盘。前一层命中便不再扫下一层；整盘搜索会跳过无权访问的目录及目录联接，可关闭查找窗口取消。即使只找到同目录的一个同名程序，也会列出完整路径供确认；文件名不是身份验证。计划任务请求以当前账户在分身中可用的最高权限运行，不保证目标进程一定取得 High 令牌。未找到或取消不会新建分身；不会下载或安装 MaaEnd。
+## 启动时如何选择 MaaEnd？
+
+| 优先级 | 你怎么启动 | 宿主怎么处理 |
+| --- | --- | --- |
+| 1 | 拖入 EXE 或快捷方式 | 只使用指定目标，跳过搜索。快捷方式保留参数和工作目录；目标失效时停止，不改开其他副本。 |
+| 2 | 直接双击，宿主旁有 `MaaEnd.exe` | 显示同目录候选，确认即可，不扫盘。 |
+| 3 | 直接双击，同目录没找到 | 枚举本地固定 NTFS 卷的文件表，列出匹配路径供选择。网络盘或其他文件系统请用拖入方式。 |
+
+自动搜索不会仅凭文件名启动程序，即使只有一个结果也要确认完整路径。关闭搜索窗口即取消；取消或未找到目标都不会新建分身。
+
+宿主在主桌面请求 UAC 提权，只接受当前账户确认。请只拖入信任的程序或快捷方式：启动任务申请的是当前账户在分身中可用的最高权限，不保证目标进程一定取得 High 令牌。
 
 ## Windows ZIP 里有什么
 
@@ -37,3 +54,32 @@
 浏览器下载的 ZIP 也可能带有 Windows 下载标记。确认下载来源后，可在 ZIP 属性中使用“解除锁定”（若显示），再解压。维护工具或脚本未签名时，发布者警告不等同于杀毒软件检出病毒。
 
 环境检测和状态查询均为只读，不会启用 Child Session 或改动系统策略；连接认证由 Windows 原生控件处理。
+
+<details>
+<summary>第三方许可：WinRust（仅适用于所参考的上游部分）</summary>
+
+```text
+MIT License
+
+Copyright (c) 2026 Lemxy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>

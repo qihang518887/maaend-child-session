@@ -499,7 +499,7 @@ namespace MaaChildHost
             using (var dialog = new Form { Text = "查找 MaaEnd", Width = 780, Height = 300, StartPosition = FormStartPosition.CenterScreen })
             using (var cancel = new CancellationTokenSource())
             {
-                var info = new Label { Dock = DockStyle.Top, Height = 42, Text = "正在查找 MaaEnd：先查安装记录，未命中时搜索本地固定磁盘。关闭此窗口可取消。" };
+                var info = new Label { Dock = DockStyle.Top, Height = 42, Text = "正在查找 MaaEnd：先查同目录，未命中时搜索本地 NTFS 固定磁盘。关闭此窗口可取消。" };
                 var choices = new ListBox { Dock = DockStyle.Fill, HorizontalScrollbar = true };
                 var open = new Button { Dock = DockStyle.Bottom, Text = "使用所选程序", Enabled = false, DialogResult = DialogResult.OK };
                 dialog.Controls.Add(choices);
@@ -510,10 +510,12 @@ namespace MaaChildHost
                 dialog.Shown += async delegate {
                     try
                     {
-                        string[] found = await System.Threading.Tasks.Task.Run(() => MaaEndDiscovery.Find(token), token);
+                        string warning = "";
+                        string[] found = await System.Threading.Tasks.Task.Run(() => MaaEndDiscovery.Find(token, out warning), token);
                         if (token.IsCancellationRequested) return;
                         choices.Items.AddRange(found);
                         info.Text = found.Length == 0 ? "未找到 MaaEnd.exe。请检查是否已解压，或把程序拖到宿主 EXE 上启动。" : "请确认要在桌面分身中以最高权限打开的 MaaEnd 路径：";
+                        if (warning.Length != 0) info.Text += Environment.NewLine + warning;
                         if (found.Length > 0) { choices.SelectedIndex = 0; open.Enabled = true; }
                     }
                     catch (OperationCanceledException) { }
